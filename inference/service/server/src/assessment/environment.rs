@@ -19,8 +19,17 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 /// The engine configuration the service loads and assesses every model with.
+///
+/// `MAGNITUDE_TEXT_ONLY` in the service's environment serves every model without its projector
+/// ([`ModelPolicy::image_input`]): what a multimodal model needs to fit a memory limit its
+/// image-encode phase does not fit under.
+// shortcut: a process-wide switch, not a fit decision; upgrade to assessment rejecting the
+// projector (`ProjectorVerdict::Rejected`) when only the target alone fits the limit.
 pub fn serving_policy() -> ModelPolicy {
-    ModelPolicy::default()
+    ModelPolicy {
+        image_input: std::env::var_os("MAGNITUDE_TEXT_ONLY").is_none(),
+        ..ModelPolicy::default()
+    }
 }
 
 /// The request the service's primary device is selected by: the engine's automatic selection.

@@ -47,6 +47,14 @@ pub enum ProjectorSelection {
     Explicit(PathBuf),
 }
 
+impl ProjectorSelection {
+    /// The selection a load opens under a policy serving `image_input`
+    /// ([`ModelPolicy::image_input`]): none where it serves text only.
+    pub fn serving(self, image_input: bool) -> Self {
+        if image_input { self } else { Self::Disabled }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageOptions {
     /// Target GGUF file(s) in shard order: one file for an unsplit GGUF or a
@@ -193,6 +201,12 @@ pub struct ModelPolicy {
     /// (`ExecutorDomain::take_routes`): a diagnostic, which only a streamed
     /// load serves; none for serving.
     pub record_routes: bool,
+    /// Whether a load binds its package's projector. Without it the package
+    /// is assessed and loaded as its target alone, taking text input only:
+    /// no projector weight, vision graph or image-encode phase is planned
+    /// or charged, so a memory limit the projector does not fit under still
+    /// serves the target.
+    pub image_input: bool,
 }
 
 impl Default for ModelPolicy {
@@ -207,6 +221,7 @@ impl Default for ModelPolicy {
             numerical_profile: None,
             weight_bound: None,
             record_routes: false,
+            image_input: true,
         }
     }
 }
@@ -1256,6 +1271,15 @@ pub(crate) mod tests {
 
     fn weight(name: &str, shape: &[u64]) -> WeightDescriptor {
         WeightDescriptor::stored(name, shape)
+    }
+
+    #[test]
+    fn a_text_only_policy_opens_no_projector() {
+        let explicit = ProjectorSelection::Explicit("mmproj.gguf".into());
+        assert_eq!(explicit.clone().serving(true), explicit);
+        assert_eq!(explicit.serving(false), ProjectorSelection::Disabled);
+        assert_eq!(ProjectorSelection::Discover.serving(false), ProjectorSelection::Disabled);
+        assert!(ModelPolicy::default().image_input);
     }
 
     fn rms(name: &str) -> RmsNorm {

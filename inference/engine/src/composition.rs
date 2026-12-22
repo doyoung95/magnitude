@@ -64,7 +64,8 @@ pub struct ResolvedEngineConfiguration {
 }
 
 impl EngineConfiguration {
-    pub fn resolve(self) -> Result<ResolvedEngineConfiguration, ResolveError> {
+    pub fn resolve(mut self) -> Result<ResolvedEngineConfiguration, ResolveError> {
+        self.package.projector = self.package.projector.serving(self.model.image_input);
         let package = self.package.open().map_err(|error| {
             ResolveError::Artifact(ArtifactError::from_artifacts(error, self.package.target()))
         })?;

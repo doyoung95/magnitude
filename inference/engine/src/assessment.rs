@@ -2831,6 +2831,15 @@ fn prepare_model_assessment_with(
     headers: HeaderInput<'_>,
     structure: &AssessmentStructure,
 ) -> Result<PreparedModelAssessment, ModelAssessmentError> {
+    // A policy serving text only assesses the target alone, as its load
+    // opens it (`EngineConfiguration::resolve`).
+    let text_only;
+    let package = if structure.policy.image_input || package.projector.is_none() {
+        package
+    } else {
+        text_only = ModelPackagePaths { projector: None, ..package.clone() };
+        &text_only
+    };
     let _planning = seismic::PlanningSession::begin();
     let layout = resident_layout(ExecutionPath::Native, structure.selected.info.backend());
     let source = headers.as_source();
