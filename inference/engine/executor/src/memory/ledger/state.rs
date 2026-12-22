@@ -147,6 +147,11 @@ pub(super) struct State {
     /// hold exceeded what an exact OS count of its bytes out of RAM allows:
     /// an accounting error ([`Estimate::accounting_violations`]).
     pub(super) accounting_violations: u64,
+    /// The most the process held beside the ledger's bytes at a reading of
+    /// the last minute, and when: what comes off a user's cap
+    /// (`State::read`). Held a minute so a driver's transient objects,
+    /// which come and go within a pass, do not resize the bank each time.
+    pub(super) unledgered_peak: Option<(u64, std::time::Instant)>,
     /// The readings at which the wire count showed less than the process
     /// wires ([`Estimate::unwired_shortfall`]).
     pub(super) unwired_readings: u64,

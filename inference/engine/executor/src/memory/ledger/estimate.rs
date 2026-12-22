@@ -796,6 +796,15 @@ pub struct Estimate {
     unwired_readings: u64,
 }
 
+/// The process's physical footprint now; none in unit tests, whose ledgers
+/// hold no bytes of the test process.
+fn own_footprint() -> Option<u64> {
+    #[cfg(not(test))]
+    return seismic::ProcessMemory::footprint_now();
+    #[cfg(test)]
+    None
+}
+
 impl Estimate {
     /// The instant of the reading it estimates.
     pub fn at(&self) -> Sampled {
@@ -1307,6 +1316,32 @@ impl Estimate {
     ///   `discrete_device_safe_occupancy`, and `Fixed` subtracts `cache_reserve`).
     pub fn bank_budget(&self) -> u64 {
         self.headroom(false).elastic_bank_budget
+    }
+
+    /// The reading and holdings the bank's room is judged on, for
+    /// `MAGNITUDE_TRACE_MEMORY_BUDGET`.
+    pub fn trace(&self) -> String {
+        format!(
+            "budget={} user_cap={:?} grant={:?} in_use={} supply={} credited={} allocated={} held={} held_now={} committed={} shed={} guarantee={} bank_cache={} bank_budget={} bank_hold_ceiling={} hold_room={} grow_room={} physical_resident={}",
+            self.budget(),
+            self.read.user_cap,
+            self.read.grant,
+            self.read.in_use(),
+            self.read.supply,
+            self.read.credited,
+            self.allocated,
+            self.held(),
+            self.held_now(),
+            self.committed,
+            self.shed,
+            self.guarantee(),
+            self.cache_of(CacheKind::Bank),
+            self.bank_budget(),
+            self.bank_hold_ceiling(),
+            self.hold_room(),
+            self.grow_room(),
+            self.physical_resident(),
+        )
     }
 
     /// Hard ceiling above which external budget/supply pressure triggers
@@ -2689,6 +2724,21 @@ impl State {
             peak_half_life,
             decay_floor,
         );
+        // A user's cap bounds the process, and the ledger holds only its
+        // entries: what the process holds beside them (its heap, a driver's
+        // transient objects) comes off the cap, or the elastic bank grows
+        // into bytes the process already uses. Only where the OS counts the
+        // process's own pages exactly (macOS) and the ledger's bytes are
+        // this process's; the last minute's most (`State::unledgered_peak`).
+        let unledgered = match reclaimed.is_some_and(|own| own.exact) && resident > 0 {
+            true => {
+                let now = own_footprint().map_or(0, |footprint| footprint.saturating_sub(resident));
+                let held = self.unledgered_peak.filter(|(peak, at)| *peak > now && at.elapsed() < Duration::from_secs(60));
+                self.unledgered_peak = held.or(Some((now, std::time::Instant::now())));
+                self.unledgered_peak.map_or(now, |(peak, _)| peak)
+            }
+            false => 0,
+        };
         let read = Read {
             at,
             capacity: reading.capacity(),
@@ -2726,7 +2776,13 @@ impl State {
             evicted_anon: reading.paging().map_or(0, |p| p.evicted_anon),
             swap_used: reading.paging().map_or(0, |p| p.swap_used),
             cap,
-            user_cap: reading.user_cap(),
+            // A user's cap bounds the process, and the ledger holds only
+            // its entries: what the process holds beside them (its heap, a
+            // driver's transient objects) comes off the cap, or the elastic
+            // bank grows into bytes the process already uses. Only where the
+            // OS counts the process's own pages exactly (macOS) and the
+            // ledger's bytes are this process's.
+            user_cap: reading.user_cap().map(|cap| cap.saturating_sub(unledgered)),
             grows,
         };
         self.folded = Some(FoldedReading { read, wired_others, answered: prev.and_then(|before| before.answered) });

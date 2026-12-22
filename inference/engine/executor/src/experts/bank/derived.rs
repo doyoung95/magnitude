@@ -623,6 +623,15 @@ pub fn derive_with_device_reserve<'t>(
             } else {
                 let hold_ceiling = estimate.bank_hold_ceiling();
                 let limit = estimate.cap().map_or(hold_ceiling, |cap| hold_ceiling.min(cap));
+                if std::env::var_os("MAGNITUDE_TRACE_MEMORY_BUDGET").is_some() {
+                    // At most one line every few seconds: this runs at every flight boundary.
+                    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+                    if now >= LAST.load(std::sync::atomic::Ordering::Relaxed) + 5 {
+                        LAST.store(now, std::sync::atomic::Ordering::Relaxed);
+                        eprintln!("magnitude-engine: bank room pid={} {}", std::process::id(), estimate.trace());
+                    }
+                }
                 let mut hold_room = estimate.hold_room();
                 let mut grow_room = if estimate.is_unwired_unified_host() {
                     let planned = members.iter().map(|target| target.prefill_reserve).max().unwrap_or(0);
