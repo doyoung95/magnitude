@@ -2923,14 +2923,12 @@ fn banked_mtp_head_sizes_routing_records_for_max_head_steps() {
 ///      accepting a full `M = VERIFY_ROWS` short prompt missing `min(E, VERIFY_ROWS * K)`
 ///      distinct experts without overflowing `LandingList::append`.
 ///    - Unified `decode_records(0)` and `least_records(0)` (and `records_at(0, floor)`)
-///      hold at least `min(E, VERIFY_ROWS * K)` records so Turn-2 `M = 16` short prompts
-///      never deadlock in `Decode::waiting` after bank shrink.
-///    - `Unified(AtBoundaries)` sizes `demand_records()` to `min(E, VERIFY_ROWS * K)` so
-///      staging cannot deadlock before `SLOT_ANSWER`, while `Unified(InKernels)` keeps
-///      `demand_records()` at `K` (since `LANDING_DONE` recycles staging mid-step).
+///      hold at least `min(E, decode_rows * K)` records: no decode-form launch is wider
+///      (`ExecutorDomain::decode_form_rows`), Turn-2 short prompts included.
+///    - `demand_records()` is `min(E, decode_rows * K)` on every host tier.
 /// 2. `(decode_rows = 1, Linked, head_steps = 15, places = 7, sited = true, bank at floor)`:
-///    - `landing_records()` and `host_records(0, 0)` hold at least `min(E, VERIFY_ROWS * K)`
-///      records so a floor-sized host tier never deadlocks on a `M = 16` short prompt.
+///    - `landing_records()` holds `VERIFY_ROWS * K` and `host_records(0, 0)` at least
+///      `decode_rows * K` records: a floor-sized host tier serves the widest launch.
 ///    - `RegionWords::sites == plan.site_slots() == flights.steps(15) == 30`, matching
 ///      `SiteTable` and `Parks::publications` so 15 chained `DraftDecode` steps in flight
 ///      never clobber earlier steps' publication slots.
@@ -2964,8 +2962,10 @@ fn class_wide_hard_capacities_hold_for_short_prompts_and_chained_head_steps() {
             assert_eq!(binding.words.landing_words(), expected_landing_words);
             assert_eq!(words_of(plan.part_shape(0, BankPart::LandingList).unwrap()), expected_landing_words);
 
-            // Hard floor on unified memory holds all `min(E, VERIFY_ROWS * K)` distinct
-            // experts of a Turn-2 `M = VERIFY_ROWS` short prompt even at `floor()`.
+            // The floor on unified memory holds the `min(E, decode_rows * K)` distinct
+            // experts of the widest decode-form launch (`ExecutorDomain::decode_form_rows`,
+            // which cuts a Turn-2 short prompt to launches of `decode_rows`) even at `floor()`.
+            let max_distinct = (plan.decode_rows() * selected).min(256);
             assert!(
                 plan.decode_records(0) >= max_distinct,
                 "{host:?} K={selected}: decode_records {} < {max_distinct}",
@@ -2982,13 +2982,9 @@ fn class_wide_hard_capacities_hold_for_short_prompts_and_chained_head_steps() {
                 "{host:?} K={selected}: floor records {floor_records} < {max_distinct}",
             );
 
-            // Staging demand reserve: `AtBoundaries` cannot recycle staging mid-step so
-            // it must hold all `max_distinct` misses; `InKernels` recycles via DONE.
-            match host {
-                HostTier::Unified(Parking::AtBoundaries) => assert_eq!(plan.demand_records(), max_distinct),
-                HostTier::Unified(Parking::InKernels) => assert_eq!(plan.demand_records(), selected),
-                HostTier::Linked => unreachable!(),
-            }
+            // Staging demand reserve: a whole step of the widest decode-form launch.
+            assert_eq!(plan.demand_records(), max_distinct);
+            let max_distinct = (VERIFY_ROWS * selected).min(256);
 
             // Append all `max_distinct` entries for one `Step` into a `LandingList`
             // built from the planned shape (previously panicked at entry `selected`).
@@ -3024,10 +3020,10 @@ fn class_wide_hard_capacities_hold_for_short_prompts_and_chained_head_steps() {
             VERIFY_ROWS * selected,
         );
         assert!(
-            linked.host_records(0, 0) >= max_distinct + linked.host_lent(0),
+            linked.host_records(0, 0) >= linked.decode_rows() * selected + linked.host_lent(0),
             "K={selected}: host_records at floor {} < {}",
             linked.host_records(0, 0),
-            max_distinct + linked.host_lent(0),
+            linked.decode_rows() * selected + linked.host_lent(0),
         );
 
         let binding = linked.binding(0).unwrap();

@@ -6046,25 +6046,25 @@ mod tests {
         assert!(ceiling < held.widest().get() && held.host_slots <= ceiling, "{} host slots under a ceiling of {ceiling}", held.host_slots);
     }
 
-    /// A host tier's first slots cost nothing beyond its floor (it is charged
-    /// at least its landing reserve): the load still claims their backing,
-    /// of no bytes, which the bank opens holding as its host slots require,
-    /// even from weights that claim nothing in host RAM.
+    /// A host tier's slots are charged what they hold beyond its floor (its
+    /// landing reserve, the widest decode-form launch's records): the load
+    /// claims their backing at those bytes, which the bank opens holding as
+    /// its host slots require.
     #[test]
     fn a_host_tier_of_free_slots_claims_its_backing() {
         use crate::memory::ledger::{CommittedKind, DeviceLedgers, Ledgers, LoadShape};
         let mut load = capped_gemma().0.load().clone();
         load.bank.as_mut().expect("a routed load banks its experts").host_slots = 1;
-        assert_eq!(load.host_tier_bytes().unwrap(), 0, "the tier's first slot costs nothing beyond its floor");
+        let tier_bytes = load.host_tier_bytes().unwrap();
         let scope = Ledgers::new();
         let catalog = seismic::Devices::discover(&[]).expect("devices are discovered");
         let device = crate::test_support::open_backend(&catalog, BackendName::Cpu).expect("the CPU backend opens");
         let (ledgers, _) = DeviceLedgers::open_in(&scope, &device, std::sync::Arc::new(LoadShape { stores: Vec::new() }))
             .read_scripted(crate::memory::supply::Reading::device(64 << 30, 64 << 30, crate::domain::fixtures::NO_LAG));
-        let mut weights = ledgers.changes().change(|keeping| ledgers.claim(&keeping.claims(), &device, CommittedKind::Load, crate::memory::ClaimDemand::default())).expect("nothing to claim");
+        let mut weights = ledgers.changes().change(|keeping| ledgers.claim(&keeping.claims(), &device, CommittedKind::Load, crate::memory::ClaimDemand { device: tier_bytes, host: tier_bytes, ..Default::default() })).expect("the tier's bytes fit");
         // The claim `BankCache::opened` requires of a bank with host slots.
         let backing = ledgers.host_backing(&mut weights, &load).unwrap();
-        assert_eq!(backing.as_ref().map(crate::memory::ledger::Claim::bytes), Some(0), "a tier of host slots is claimed at no bytes");
+        assert_eq!(backing.as_ref().map(crate::memory::ledger::Claim::bytes), Some(tier_bytes), "a tier of host slots is claimed at its bytes");
     }
 
     /// A device room bounds only what the device holds: Gemma 26B q4 on the

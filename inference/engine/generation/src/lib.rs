@@ -367,6 +367,8 @@ impl PreparedGenerationTransition {
 }
 
 pub struct Generation {
+    /// `(wide, narrow)` of [`Self::narrow_decode_form`]; `(0, usize::MAX)` cuts nothing.
+    decode_form: (usize, usize),
     prompt: Vec<TokenId>,
     layout: InputLayout,
     coordinates: PromptCoordinates,
@@ -493,6 +495,7 @@ impl Generation {
             resident_position: 0,
             accepted_position: 0,
             reconciliation_target: 0,
+            decode_form: (0, usize::MAX),
             resident: false,
             prefix_reuse: PrefixReuse::Reusable { partition: None },
             prefix_stops: BTreeSet::new(),
@@ -791,6 +794,26 @@ impl Generation {
         })
     }
 
+    /// Hold every launch of known tokens in the decode form (at most `wide`
+    /// rows) to `narrow` rows (`ExecutorDomain::decode_form_rows`): a prompt
+    /// or replay chunk and a forced run of more are cut to `narrow`, the rest
+    /// running as the rounds behind. Wider chunks are untouched.
+    pub fn narrow_decode_form(&mut self, wide: usize, narrow: usize) {
+        self.decode_form = (wide, narrow.max(1));
+    }
+
+    /// The layout's chunk ([`InputLayout::chunk_end`]), cut where it would
+    /// run in the decode form wider than the generation is held to
+    /// ([`Self::narrow_decode_form`]). An indivisible span stays whole.
+    fn chunk_end(&self, start: usize, available_end: usize, allowance: usize) -> Result<usize, String> {
+        let end = self.layout.chunk_end(start, available_end, allowance)?;
+        let (wide, narrow) = self.decode_form;
+        match narrow < end - start && end - start <= wide {
+            true => self.layout.chunk_end(start, available_end, narrow),
+            false => Ok(end),
+        }
+    }
+
     fn plan_round(&self, allowance: usize) -> Result<RoundPlan, String> {
         if allowance == 0 {
             return Err("service allowance must be positive".into());
@@ -813,13 +836,11 @@ impl Generation {
             } else {
                 self.reconciliation_target
             };
-            let end = self.layout.chunk_end(position, target, allowance)?;
+            let end = self.chunk_end(position, target, allowance)?;
             return Ok(RoundPlan::Replay { end });
         }
         if position < self.prompt.len() {
-            let end = self
-                .layout
-                .chunk_end(position, self.prompt.len(), allowance)?;
+            let end = self.chunk_end(position, self.prompt.len(), allowance)?;
             return Ok(RoundPlan::Prefill { end });
         }
         if self.generated.is_empty()
@@ -1564,7 +1585,13 @@ impl Generation {
         };
         // The last chunk ends the prompt, the one that selects.
         let mut planned = Vec::new();
+        let (wide, narrow) = self.decode_form;
         for chunk in self.layout.group_chunks(position, chunk_rows, stop, chunks)? {
+            // A chunk the decode form would run too wide is no planned
+            // successor: its own rounds cut it ([`Self::chunk_end`]).
+            if narrow < chunk.len() && chunk.len() <= wide {
+                break;
+            }
             let next = self.prefill_round(chunk.start, chunk.end, drafter)?.forward().clone();
             drafter = match &next.prime {
                 Some(prime) => Some(DevicePriming {
@@ -1663,9 +1690,7 @@ impl Generation {
         if allowance == 0 {
             return Err("reconciliation allowance must be positive".into());
         }
-        let end = self
-            .layout
-            .chunk_end(pending.start, pending.end, allowance)?;
+        let end = self.chunk_end(pending.start, pending.end, allowance)?;
         let tokens = self
             .prompt
             .iter()
@@ -1702,6 +1727,7 @@ impl Generation {
             return Ok(Vec::new());
         }
         let limit = limit
+            .min(self.decode_form.1)
             .min(self.options.forced_quantum)
             .min(self.options.max_tokens - self.generated.len())
             .min(self.options.output_capacity - self.output.len());
@@ -3352,5 +3378,54 @@ mod seal_front_pass_real_pricing_tests {
             "chunk ending at planned prefix stop 1024 must demand features to fill 128-token window"
         );
         assert!(prime.is_some());
+    }
+}
+
+#[cfg(test)]
+mod narrow_decode_form_tests {
+    use super::*;
+
+    fn prompt_of(len: usize) -> Generation {
+        let options = Options {
+            max_tokens: 8,
+            output_capacity: 8,
+            context_limit: 512,
+            vocabulary: 1024,
+            stop_tokens: BTreeSet::new(),
+            suppressed_tokens: BTreeSet::new(),
+            sampling: Sampling::Greedy,
+            shaping: Shaping { temperature: 0.0, ..Shaping::default() },
+            seed: 0,
+            forced_quantum: 0,
+            method: MethodChoice::Plain,
+            end_of_generation: EndOfGeneration::default(),
+            reasoning_budget: None,
+        };
+        let mut generation =
+            Generation::new(vec![TokenId(1); len], InputLayout::new(len, Vec::new()).unwrap(), options, None).unwrap();
+        generation.resident = true;
+        generation
+    }
+
+    fn chunk(generation: &Generation, allowance: usize) -> usize {
+        match generation.plan_round(allowance).unwrap() {
+            RoundPlan::Prefill { end } => end - generation.resident_position,
+            _ => panic!("a prompt's round is a prompt chunk"),
+        }
+    }
+
+    #[test]
+    fn a_chunk_the_decode_form_would_run_too_wide_is_cut_and_a_wider_one_is_whole() {
+        let mut short = prompt_of(12);
+        assert_eq!(chunk(&short, 512), 12, "nothing is cut until the generation is held to a width");
+        short.narrow_decode_form(16, 2);
+        assert_eq!(chunk(&short, 512), 2, "12 rows would run in the decode form");
+        assert_eq!(chunk(&short, 1), 1);
+        let mut long = prompt_of(40);
+        long.narrow_decode_form(16, 2);
+        assert_eq!(chunk(&long, 512), 40, "40 rows run in the prefill form");
+        assert_eq!(chunk(&long, 16), 2, "a 16-row allowance would run in the decode form");
+        long.resident_position = 30;
+        assert_eq!(chunk(&long, 512), 2, "the prompt's 10-row tail");
     }
 }

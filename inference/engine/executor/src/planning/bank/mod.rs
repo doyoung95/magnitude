@@ -1418,11 +1418,10 @@ impl ExpertBankPlan {
         // step (`min(VERIFY_ROWS · K, widest)`). Under in-kernel parking and
         // linked host tiers, staging records recycle as each expert converts,
         // so `decode_rows()` suffices without deadlocking.
-        let rows = match self.host() {
-            HostTier::Unified(Parking::AtBoundaries) => magnitude_kernels::constants::VERIFY_ROWS,
-            HostTier::Unified(Parking::InKernels) | HostTier::Linked => self.decode_rows(),
-        };
-        decode_set(self.selected(), self.widest().get(), rows)
+        // No decode-form launch is wider than `decode_rows()`
+        // (`ExecutorDomain::decode_form_rows`), so a full step's staging is
+        // that many rows' on every host tier, boundary-parked ones included.
+        decode_set(self.selected(), self.widest().get(), self.decode_rows())
     }
 
     /// The stored bytes of the least move its model store's path makes: an

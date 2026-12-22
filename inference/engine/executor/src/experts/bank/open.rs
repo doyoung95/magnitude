@@ -259,6 +259,7 @@ impl ExpertBank {
         // Derived once here, so no resize derives them on the step's thread.
         let deriving = std::time::Instant::now();
         let counts = Arc::new(plan.counts()?);
+        tracing::info!("expert bank floor: {}", plan.floor_summary());
         tracing::info!("derived the bank's counts up to {} slots in {:.1} ms", plan.ceiling, deriving.elapsed().as_secs_f64() * 1e3);
         // Each store's records at the load: the bank's at its planned slots,
         // a host tier's at no host slots (its backing to the plan's beside

@@ -134,18 +134,51 @@ impl ExpertBankPlan {
         }
     }
 
+    /// The floor's records by group, for the load's log: what each group
+    /// holds at least and why (`least = max(decode, prompt)`).
+    pub fn floor_summary(&self) -> String {
+        let groups = (0..self.groups().len())
+            .map(|group| {
+                let bytes = Self::record_sum(&self.groups()[group].record, super::RecordTensor::record_bytes).unwrap_or(0);
+                format!(
+                    "[layers {} least {} (decode {} prompt {}) record {} B]",
+                    self.member_layers(group).count(),
+                    self.least_records(group),
+                    self.decode_records(group),
+                    self.prompt_records(group),
+                    bytes
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(
+            "floor {} slots charged {:?} B, slots {} charged {:?} B, decode rows {}, reserve {}/group, demand {} ahead {} window {} placer {:?}: {groups}",
+            self.floor(),
+            self.resident_charge(self.floor()),
+            self.slots,
+            self.resident_charge(self.slots),
+            self.decode_rows(),
+            self.group_tier_reserve(),
+            self.demand_records(),
+            self.ahead_records(),
+            self.window_slots(),
+            self.placer(),
+        )
+    }
+
     /// One decode request's distinct experts at most, at any of group
     /// `group`'s layers: `R` of [`Self::decode_records`], the decode set
-    /// ([`decode_set`]) of the group's widest member across `VERIFY_ROWS`
-    /// (every launch with `M <= VERIFY_ROWS`, including short prompts and
-    /// verification batches, runs the decode form).
+    /// ([`decode_set`]) of the group's widest member across
+    /// [`Self::decode_rows`]: no launch of the decode form is wider, short
+    /// prompt chunks included (`ExecutorDomain::decode_form_rows`, which the
+    /// domain holds every target launch to and the scheduler cuts them by).
     pub(super) fn request_records(&self, group: usize) -> u64 {
         let selected = self
             .member_layers(group)
             .map(|layer| layer.selected)
             .max()
             .unwrap_or_else(|| self.selected());
-        decode_set(selected, self.widest_member(group), magnitude_kernels::constants::VERIFY_ROWS)
+        decode_set(selected, self.widest_member(group), self.decode_rows())
     }
 
     /// Host-tier slots for `layer` at `(device_slots, host_slots)`:

@@ -2124,6 +2124,8 @@ impl<F: ProgramFamily> Service<F> {
         self.time(now).map_err(AdmissionError::Refused)?;
         self.domain.stop_expert_rehome();
         self.domain.served_request(!input.vision().is_empty());
+        let (wide, narrow) = self.domain.decode_form();
+        generation.narrow_decode_form(wide, narrow);
         if generation.is_resident() || generation.usage().completion_tokens != 0 {
             return Err(AdmissionError::invariant("admission")(
                 "only a fresh generation can be admitted".into(),

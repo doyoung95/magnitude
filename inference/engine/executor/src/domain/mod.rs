@@ -2695,6 +2695,24 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
         self.execution.policy().limits().chained_rows()
     }
 
+    /// The most rows a target launch of the decode form (`<= VERIFY_ROWS`
+    /// rows) runs: every one without a streamed expert bank; with one, the
+    /// rows its floor holds a step's experts for
+    /// (`ExpertBankPlan::decode_rows`), since a wider step parked at a layer
+    /// could name more experts than a group's least records and never
+    /// resume. The scheduler cuts short prompt chunks to it.
+    pub fn decode_form_rows(&self) -> usize {
+        self.decode_form().1
+    }
+
+    /// The decode form's widest launch (`VERIFY_ROWS`) and
+    /// [`Self::decode_form_rows`].
+    pub fn decode_form(&self) -> (usize, usize) {
+        let wide = magnitude_kernels::constants::VERIFY_ROWS;
+        let narrow = self.execution.load().expert_bank().map_or(wide, |bank| bank.decode_rows().clamp(1, wide));
+        (wide as usize, narrow as usize)
+    }
+
     /// Whether the prepared separate draft streams any routed layer through the
     /// expert bank (`DraftProgramPlan::has_bank` / `ModelLoadPlan::draft_has_bank`).
     pub fn draft_has_bank(&self) -> bool {
@@ -5176,6 +5194,10 @@ impl<F: ProgramFamily> ExecutorDomain<F> {
                     .map(Operation::row_count)
                     .sum::<usize>();
                 if total_rows == 0 || total_rows > max_rows {
+                    return false;
+                }
+                let wide = magnitude_kernels::constants::VERIFY_ROWS as usize;
+                if total_rows <= wide && total_rows > self.decode_form_rows() {
                     return false;
                 }
                 let selected = launch
